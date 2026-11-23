@@ -36,6 +36,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.pushwoosh.inbox.PushwooshInbox
 import com.pushwoosh.inbox.data.InboxMessage
 import com.pushwoosh.inbox.data.InboxMessageType
+import com.pushwoosh.inbox.ui.OnInboxMessageClickListener
 import com.pushwoosh.inbox.ui.PushwooshInboxUi
 import com.pushwoosh.inbox.ui.R
 import com.pushwoosh.inbox.ui.fakeInboxMessage
@@ -91,11 +92,14 @@ class InboxCardOpenStatusTest {
                  {"image":"https://cdn/1.jpg","title":"New in","url":"https://example.com/1"},
                  {"image":"https://cdn/2.jpg"}
                ]}"""
+        const val UNSAFE_SLIDE =
+            """{"displayType":"carousel","carousel":[{"image":"https://cdn/1.jpg","url":"javascript:alert(1)"}]}"""
     }
 
     @After
     fun tearDown() {
         PushwooshInboxUi.onButtonClickListener = null
+        PushwooshInboxUi.onMessageClickListener = null
     }
 
     private fun ctx(): Context = RuntimeEnvironment.getApplication()
@@ -128,13 +132,11 @@ class InboxCardOpenStatusTest {
     )
 
     /** An adapter bound to one message, counting the row taps that reach the presenter. */
-    private fun boundHolder(message: InboxMessage, viewType: Int, rowClicks: IntArray): BaseRecyclerAdapter.ViewHolder<InboxMessage> {
+    private fun boundHolder(message: InboxMessage, rowClicks: IntArray): BaseRecyclerAdapter.ViewHolder<InboxMessage> {
         val adapter = newAdapter()
         adapter.onItemClick = { rowClicks[0]++ }
         adapter.setCollection(listOf(message))
-        val holder = adapter.onCreateViewHolder(FrameLayout(ctx()), viewType)
-        adapter.onBindViewHolder(holder, 0)
-        return holder
+        return attachedHolder(adapter)
     }
 
     private fun newAdapter(): InboxAdapter = InboxAdapter(ctx(), fakeColorScheme()) { _, _ -> }
@@ -281,8 +283,7 @@ class InboxCardOpenStatusTest {
         var rowClicks = 0
         adapter.onItemClick = { rowClicks++ }
         adapter.setCollection(listOf(msg(TWO_SLIDES)))
-        val holder = adapter.onCreateViewHolder(FrameLayout(ctx()), InboxAdapter.CAROUSEL_VIEW_TYPE)
-        adapter.onBindViewHolder(holder, 0)
+        val holder = attachedHolder(adapter)
         val secondSlide = slide(holder, 1)
 
         withInboxStatic { inbox ->
@@ -400,9 +401,38 @@ class InboxCardOpenStatusTest {
     }
 
     @Test
-    fun slideWithOwnUrlOnMessageWithRichMedia_goesToTheRowAction() {
+    fun slideWithOwnUrlOnMessageWithRichMedia_opensTheSlideUrl() {
         val rowClicks = intArrayOf(0)
-        val holder = boundHolder(richMsg(TWO_SLIDES), InboxAdapter.CAROUSEL_VIEW_TYPE, rowClicks)
+        val holder = boundHolder(richMsg(TWO_SLIDES), rowClicks)
+        val firstSlide = slide(holder, 0)
+
+        withInboxStatic { inbox ->
+            firstSlide.performClick()
+
+            inbox.verify({ PushwooshInbox.markMessageOpened(CODE) }, times(1))
+            inbox.verify({ PushwooshInbox.performAction(anyString()) }, never())
+        }
+
+        assertEquals(0, rowClicks[0])
+        assertEquals("https://example.com/1", startedActivity()?.dataString)
+    }
+
+    @Test
+    fun slideWithOwnUrlOnMessageWithRichMedia_notifiesTheHost() {
+        var seen: InboxMessage? = null
+        PushwooshInboxUi.onMessageClickListener = OnInboxMessageClickListener { message -> seen = message }
+        val holder = boundHolder(richMsg(TWO_SLIDES), intArrayOf(0))
+        val firstSlide = slide(holder, 0)
+
+        withInboxStatic { firstSlide.performClick() }
+
+        assertEquals(CODE, seen?.code)
+    }
+
+    @Test
+    fun slideWithUnopenableUrlOnMessageWithRichMedia_goesToTheRowAction() {
+        val rowClicks = intArrayOf(0)
+        val holder = boundHolder(richMsg(UNSAFE_SLIDE), rowClicks)
         val firstSlide = slide(holder, 0)
 
         withInboxStatic { inbox ->
@@ -412,13 +442,29 @@ class InboxCardOpenStatusTest {
         }
 
         assertEquals(1, rowClicks[0])
-        assertNull("the slide URL does not open on top of the message action", startedActivity())
+        assertNull(startedActivity())
+    }
+
+    @Test
+    fun slideWithoutUrlOnMessageWithRichMedia_goesToTheRowAction() {
+        val rowClicks = intArrayOf(0)
+        val holder = boundHolder(richMsg(TWO_SLIDES), rowClicks)
+        val secondSlide = slide(holder, 1)
+
+        withInboxStatic { inbox ->
+            secondSlide.performClick()
+
+            inbox.verify({ PushwooshInbox.markMessageOpened(anyString()) }, never())
+        }
+
+        assertEquals(1, rowClicks[0])
+        assertNull(startedActivity())
     }
 
     @Test
     fun posterTapOnMessageWithRichMedia_goesToTheRowActionInsteadOfThePlayer() {
         val rowClicks = intArrayOf(0)
-        val holder = boundHolder(richMsg(VIDEO_PARAMS), InboxAdapter.VIDEO_VIEW_TYPE, rowClicks)
+        val holder = boundHolder(richMsg(VIDEO_PARAMS), rowClicks)
         val poster = holder.itemView.findViewById<View>(R.id.inboxVideoPosterHost)
 
         withInboxStatic { inbox ->
@@ -440,8 +486,7 @@ class InboxCardOpenStatusTest {
         val message = fakeInboxMessage(code = CODE, title = "t", message = "body",
             bannerUrl = "https://cdn/b.jpg", type = InboxMessageType.RICH_MEDIA)
         adapter.setCollection(listOf(message))
-        val holder = adapter.onCreateViewHolder(FrameLayout(ctx()), InboxAdapter.TEXT_VIEW_TYPE)
-        adapter.onBindViewHolder(holder, 0)
+        val holder = attachedHolder(adapter)
         val banner = holder.itemView.findViewById<View>(R.id.inboxBannerImage)
 
         withInboxStatic { inbox ->
